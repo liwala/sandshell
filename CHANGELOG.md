@@ -2,6 +2,12 @@
 
 All notable changes to this project should be documented in this file.
 
+## Unreleased
+
+### Added
+
+- **`cc.subprocess.env_scrub` audit check** (info). Fires when `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` is not `1`, meaning Bash commands, hooks, and stdio MCP servers inherit the credentials in Claude Code's environment. The check resolves the effective value across managed, project-local, project, and user settings, then the shell. The finding lists the documented trade-offs, including the sandbox protections the scrub turns off on Linux and WSL2.
+
 ## 0.3.0 - 2026-05-13
 
 ### Added

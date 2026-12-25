@@ -399,6 +399,42 @@ check_mcp_project_auto_approve() {
   done < <(existing_scopes)
 }
 
+# ---------- cc.subprocess.env_scrub ----------
+# Info: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is not "1", so subprocesses inherit
+# credentials from Claude Code's environment.
+# Reference: https://code.claude.com/docs/en/env-vars#what-the-subprocess-environment-scrub-removes
+#
+# Resolves the effective value the way Claude Code does: managed settings win,
+# then project-local, project, user; a settings `env` entry replaces the
+# shell's value. ~/.claude/settings.local.json is not a documented scope, so it
+# must not count as coverage. Only the documented value "1" counts as on.
+check_subprocess_env_scrub() {
+  local scope path candidate
+  local value="${CLAUDE_CODE_SUBPROCESS_ENV_SCRUB:-}" source=""
+  while read -r scope path; do
+    [[ "$scope" == "user-local" ]] && continue
+    candidate=$(jq -r '
+      .env | objects
+      | select(has("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"))
+      | "set:" + (.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB | tostring)
+    ' "$path" 2>/dev/null)
+    [[ -n "$candidate" ]] || continue
+    value="${candidate#set:}"
+    source="$path"
+    [[ "$scope" == "managed" ]] && break
+  done < <(existing_scopes)
+
+  [[ "$value" == "1" ]] && return 0
+
+  emit_finding \
+    "cc.subprocess.env_scrub" \
+    "info" \
+    "Claude Code subprocesses inherit credentials from its environment (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is not 1)" \
+    "$source" \
+    "Set env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB to \"1\" in ~/.claude/settings.json, unless a subprocess needs those credentials" \
+    "When set to 1, Claude Code strips variables that look like credentials from Bash commands, hooks, and stdio MCP servers. GitHub tokens (GITHUB_TOKEN, GH_TOKEN) and proxy settings stay in place. Trade-offs: it turns off auto-allow for sandboxed Bash. On Linux and WSL2 it also makes Claude Code ignore sandbox.excludedCommands and its built-in list of hidden credential paths, so pair it with 'sandshell apply --strict' there."
+}
+
 # ---------- cc.permissions.review ----------
 # Info — aggregated across scopes: enumerate the user's approved Bash/tool
 # permissions so they can periodically prune entries they no longer need.
@@ -451,3 +487,4 @@ check_hooks_pre_bash
 check_hooks_post_bash
 check_mcp_curated
 check_mcp_project_auto_approve
+check_subprocess_env_scrub

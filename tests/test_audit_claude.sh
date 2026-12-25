@@ -7,6 +7,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMPDIR_TEST="$(mktemp -d "${TMPDIR:-/tmp}/sandshell-test-claude.XXXXXX")"
 trap 'rm -rf "$TMPDIR_TEST"' EXIT
 
+# The audit reads this variable from the shell; a developer's own export must
+# not change the results.
+unset CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
+
 ADAPTER="$ROOT/agents/claude/audit.sh"
 
 run_claude() {
@@ -110,4 +114,47 @@ EOF
 out=$(run_claude "$TMPDIR_TEST/case8/home" "$TMPDIR_TEST/case8/cwd")
 assert_finding "$out" "cc.mcp.curated"
 
-echo "PASS: claude audit checks (sandbox, permissions, mcp)"
+# Case 9: subprocess.env_scrub fires unless the effective value is "1".
+SCRUB_ID="cc.subprocess.env_scrub"
+SCRUB_ON='{"env": {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1"}}'
+SCRUB_OFF='{"env": {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0"}}'
+
+# new_scrub_case NAME USER_SETTINGS [PROJECT_SETTINGS] [PROJECT_LOCAL_SETTINGS]
+new_scrub_case() {
+  local dir="$TMPDIR_TEST/$1"
+  mkdir -p "$dir/home/.claude" "$dir/cwd/.claude"
+  echo "$2" > "$dir/home/.claude/settings.json"
+  [[ -z "${3:-}" ]] || echo "$3" > "$dir/cwd/.claude/settings.json"
+  [[ -z "${4:-}" ]] || echo "$4" > "$dir/cwd/.claude/settings.local.json"
+}
+run_scrub_case() { run_claude "$TMPDIR_TEST/$1/home" "$TMPDIR_TEST/$1/cwd"; }
+
+new_scrub_case case9-unset '{}'
+assert_finding "$(run_scrub_case case9-unset)" "$SCRUB_ID"
+out=$(CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 run_scrub_case case9-unset)
+assert_no_finding "$out" "$SCRUB_ID"
+
+new_scrub_case case9-user-on "$SCRUB_ON"
+assert_no_finding "$(run_scrub_case case9-user-on)" "$SCRUB_ID"
+
+new_scrub_case case9-user-off "$SCRUB_OFF"
+assert_finding "$(run_scrub_case case9-user-off)" "$SCRUB_ID"
+# A settings value replaces the shell's, including an empty one.
+out=$(CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 run_scrub_case case9-user-off)
+assert_finding "$out" "$SCRUB_ID"
+new_scrub_case case9-user-empty '{"env": {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": ""}}'
+out=$(CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 run_scrub_case case9-user-empty)
+assert_finding "$out" "$SCRUB_ID"
+
+# Project settings override user settings, and project-local overrides both.
+new_scrub_case case9-project-off "$SCRUB_ON" "$SCRUB_OFF"
+assert_finding "$(run_scrub_case case9-project-off)" "$SCRUB_ID"
+new_scrub_case case9-local-on "$SCRUB_OFF" "$SCRUB_OFF" "$SCRUB_ON"
+assert_no_finding "$(run_scrub_case case9-local-on)" "$SCRUB_ID"
+
+# ~/.claude/settings.local.json is not a scope Claude Code reads.
+new_scrub_case case9-user-local '{}'
+echo "$SCRUB_ON" > "$TMPDIR_TEST/case9-user-local/home/.claude/settings.local.json"
+assert_finding "$(run_scrub_case case9-user-local)" "$SCRUB_ID"
+
+echo "PASS: claude audit checks (sandbox, permissions, mcp, subprocess env)"
